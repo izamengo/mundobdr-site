@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#101827">
+  <title>DJZEZE | Arquivos</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <main class="page-shell">
+    <header class="hero">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M8 4.75h10.25L25 11.5v15.75a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 7 27.25v-21A1.5 1.5 0 0 1 8.5 4.75Z" stroke="currentColor" stroke-width="1.8"/>
+          <path d="M18 5v7h7M16 16v8m0 0 3.25-3.25M16 24l-3.25-3.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="hero-copy">
+        <p class="eyebrow">CENTRAL DE ARQUIVOS</p>
+        <h1>DJZEZE</h1>
+        <p class="hero-description">Encontre rapidamente o arquivo que você procura.</p>
+      </div>
+      <div class="hero-total" aria-live="polite">
+        <span id="total-count">—</span>
+        <span>arquivos</span>
+      </div>
+    </header>
+
+    <section class="content-card" aria-label="Lista de arquivos">
+      <div class="toolbar">
+        <div class="filters" role="group" aria-label="Filtrar por pasta">
+          <button class="filter-button is-active" type="button" data-filter="TODOS" aria-pressed="true">Todos <span class="filter-count" data-count="TODOS">0</span></button>
+          <button class="filter-button" type="button" data-filter="PAGO" aria-pressed="false">PAGO <span class="filter-count" data-count="PAGO">0</span></button>
+          <button class="filter-button" type="button" data-filter="PENDENTE" aria-pressed="false">PENDENTE <span class="filter-count" data-count="PENDENTE">0</span></button>
+          <button class="filter-button" type="button" data-filter="PENDENTE_MONTADO" aria-pressed="false">PENDENTE_MONTADO <span class="filter-count" data-count="PENDENTE_MONTADO">0</span></button>
+        </div>
+
+        <label class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="1.8"/>
+            <path d="m16 16 4.2 4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <input id="search-input" type="search" placeholder="Pesquisar arquivo" autocomplete="off" aria-label="Pesquisar pelo nome do arquivo">
+          <kbd>/</kbd>
+        </label>
+      </div>
+
+      <div class="list-summary">
+        <p id="result-summary">Carregando arquivos…</p>
+        <p id="updated-at" class="updated-at"></p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Nome do arquivo</th>
+              <th scope="col">Pasta</th>
+              <th scope="col" class="action-heading"><span class="visually-hidden">Ação</span></th>
+            </tr>
+          </thead>
+          <tbody id="file-list"></tbody>
+        </table>
+        <div id="empty-state" class="empty-state" hidden>
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M5 7.5A2.5 2.5 0 0 1 7.5 5h3l2 2h4A2.5 2.5 0 0 1 19 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 16.5v-9Z" stroke="currentColor" stroke-width="1.6"/><path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <h2 id="empty-title">Nenhum arquivo encontrado</h2>
+          <p id="empty-message">Tente outro termo ou escolha uma pasta diferente.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer class="page-footer">
+      <span>Os arquivos são abertos pelo Google Drive e seguem as permissões já configuradas lá.</span>
+      <span class="footer-brand">mundobdr.com</span>
+    </footer>
+  </main>
+</body>
+</html>
