@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -26,6 +27,8 @@ CATEGORIES = (
     ("PENDENTE_MONTADO", "PENDENTE_MONTADO"),
 )
 GOOGLE_SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
+DANGLING_MIME = GOOGLE_SHORTCUT_MIME + ".dangling"
+DANGLING_NOTICE = re.compile(r'\bDangling shortcut (".*") detected\s*$')
 GOOGLE_DOC_URLS = {
     "application/vnd.google-apps.document": "https://docs.google.com/document/d/{file_id}/edit",
     "application/vnd.google-apps.spreadsheet": "https://docs.google.com/spreadsheets/d/{file_id}/edit",
@@ -85,7 +88,7 @@ def run_command(args: list[str], *, cwd: Path | None = None, check: bool = True)
 
 
 def rclone_supports_original(rclone_bin: str) -> bool:
-    """Use --original when available to request the target object's ID."""
+    """Request OrigID when supported. The Drive backend can return a composite ID."""
     try:
         help_result = run_command([rclone_bin, "lsjson", "--help"], check=False)
     except OSError:
@@ -99,8 +102,7 @@ def item_file_id(item: dict) -> str:
         raise ValueError(f"O item {item.get('Path') or item.get('Name')!r} não trouxe ID do Drive")
 
     # For shortcuts, some rclone versions encode the target ID first and the
-    # shortcut ID second, separated by a tab. --original, when supported,
-    # normally returns the target ID directly. Splitting is safe for both.
+    # shortcut ID second, separated by a tab. OrigID may be composite too.
     target_id = raw_id.split("\t", 1)[0].strip()
     if not target_id:
         raise ValueError(f"ID de destino vazio para {item.get('Name')!r}")
@@ -132,7 +134,8 @@ def list_category(
     root_folder: str,
     category: str,
     use_original_flag: bool,
-) -> list[dict]:
+) -> tuple[list[dict], list[str]]:
+    """List usable files and collect names from notices for a private report."""
     remote_name = remote.rstrip(":")
     relative_folder = "/".join(
         part.strip("/") for part in (root_folder, category) if part.strip("/")
@@ -144,7 +147,14 @@ def list_category(
         "--recursive",
         "--files-only",
         "--no-modtime",
+        "--drive-skip-shortcuts=false",
+        "--drive-skip-dangling-shortcuts",
+        "--log-level=NOTICE",
+        "--use-json-log=false",
     ]
+    if remote_name == "Gdrive":
+        # Override the Plex root for this process only, as in the successful lsf test.
+        args.extend(["--drive-root-folder-id", "root", "--drive-team-drive="])
     if use_original_flag:
         args.append("--original")
     args.append(remote_path)
@@ -156,11 +166,23 @@ def list_category(
     if not isinstance(items, list):
         raise RuntimeError(f"A resposta do rclone para {remote_path} não é uma lista")
 
+    # Filtering is done by rclone. A notice may contain only the basename,
+    # so it must never be used to remove a different file with the same name.
+    notices = [m.group(1) for line in result.stderr.splitlines()
+               if (m := DANGLING_NOTICE.search(line))]
     records = []
     for item in items:
-        if not isinstance(item, dict) or item.get("IsDir"):
+        if not isinstance(item, dict):
+            raise RuntimeError(f"Item inválido na listagem de {remote_path}")
+        if item.get("IsDir"):
             continue
         mime_type = str(item.get("MimeType") or "")
+        # Defensive check for backends that still emit a marked, dangling entry.
+        if mime_type == DANGLING_MIME:
+            quoted = json.dumps(item.get("Name") or item.get("Path") or "sem nome", ensure_ascii=False)
+            if quoted not in notices:
+                notices.append(quoted)
+            continue
         file_id = item_file_id(item)
         name = str(item.get("Name") or Path(str(item.get("Path") or "arquivo")).name)
         records.append({
@@ -168,10 +190,10 @@ def list_category(
             "category": category,
             "url": make_drive_url(file_id, mime_type),
         })
-    return records
+    return records, notices
 
 
-def collect_files(config: dict[str, str]) -> list[dict]:
+def collect_files(config: dict[str, str]) -> tuple[list[dict], list[str]]:
     rclone_bin = config["RCLONE_BIN"]
     remote = config["RCLONE_REMOTE"].strip()
     root_folder = config["DJZEZE_ROOT"].strip("/")
@@ -184,16 +206,43 @@ def collect_files(config: dict[str, str]) -> list[dict]:
 
     use_original_flag = rclone_supports_original(rclone_bin)
     files: list[dict] = []
+    ignored: list[str] = []
     for category, _label in CATEGORIES:
-        found = list_category(rclone_bin, remote, root_folder, category, use_original_flag)
-        print(f"{category}: {len(found)} arquivo(s)")
+        print(f"Consultando {category}...", flush=True)
+        found, notices = list_category(rclone_bin, remote, root_folder, category, use_original_flag)
+        print(f"{category}: {len(found)} arquivo(s) | {len(notices)} aviso(s) de atalho quebrado", flush=True)
         files.extend(found)
+        ignored.extend(f"{category}\t{name}" for name in sorted(notices))
     files.sort(key=lambda item: (item["name"].casefold(), item["category"], item["url"]))
-    return files
+    return files, ignored
+
+
+def replace_text(path: Path, text: str) -> None:
+    """Swap complete files atomically. NamedTemporaryFile uses owner-only permissions."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}-", delete=False
+    )
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(text)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def write_shortcut_report(ignored: list[str]) -> Path:
+    """Keep just the last complete scan outside the checkout, including zero notices."""
+    path = Path.home() / ".local" / "state" / "djzeze" / "atalhos_quebrados.log"
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    lines = [f"Última leitura completa em {now}", f"Avisos de atalho quebrado: {len(ignored)}",
+             "Pasta\tNome do atalho", *ignored]
+    replace_text(path, "\n".join(lines) + "\n")
+    return path
 
 
 def write_json(data_path: Path, files: list[dict]) -> bool:
-    data_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schemaVersion": 1,
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -215,12 +264,7 @@ def write_json(data_path: Path, files: list[dict]) -> bool:
         except (json.JSONDecodeError, AttributeError):
             pass
 
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=data_path.parent, prefix=".arquivos-", suffix=".tmp", delete=False
-    ) as temp_file:
-        temp_file.write(encoded)
-        temp_path = Path(temp_file.name)
-    temp_path.replace(data_path)
+    replace_text(data_path, encoded)
     return old_content != encoded
 
 
@@ -242,7 +286,7 @@ def publish_json(repo_root: Path, data_path: Path, branch: str, author_name: str
             "git", "-C", str(repo_root),
             "-c", f"user.name={author_name}",
             "-c", f"user.email={author_email}",
-            "commit", "-m", "Atualiza lista de arquivos DJZEZE",
+            "commit", "--only", "-m", "Atualiza lista de arquivos DJZEZE", "--", str(relative_path),
         ])
     elif staged.returncode != 0:
         raise RuntimeError(f"git diff retornou código {staged.returncode}")
@@ -265,9 +309,11 @@ def main() -> int:
         config = get_config()
         repo_root = Path(__file__).resolve().parents[1]
         data_path = repo_root / "djzeze" / "arquivos.json"
-        files = collect_files(config)
+        files, ignored = collect_files(config)
+        report_path = write_shortcut_report(ignored)
         changed = write_json(data_path, files)
         print(f"Total: {len(files)} arquivo(s)")
+        print(f"Avisos de atalho quebrado: {len(ignored)} | Relatório local: {report_path}")
         print(f"Dados: {data_path}")
         if args.no_push:
             print("Modo sem envio ao GitHub. Nenhuma permissão do Drive foi alterada.")
