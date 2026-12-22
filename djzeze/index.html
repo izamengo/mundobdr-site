@@ -4,13 +4,49 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'none'; object-src 'none'; base-uri 'none'">
   <meta name="theme-color" content="#101827">
   <title>DJZEZE | Arquivos</title>
-  <link rel="stylesheet" href="./style.css">
-  <script src="./app.js" defer></script>
+  <link rel="stylesheet" href="./style.css?v=2.0.0">
+  <script src="./app.js?v=2.0.0" defer></script>
 </head>
 <body>
-  <main class="page-shell">
+  <main id="login" class="login">
+    <section class="login-card" aria-labelledby="login-title">
+      <header class="login-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6.5" y="13" width="19" height="15" rx="3.5"/>
+            <path d="M10 13V9.5a6 6 0 0 1 12 0V13M16 19v3"/>
+          </svg>
+        </div>
+        <div><p class="eyebrow">CENTRAL DE ARQUIVOS</p><h1 id="login-title">DJZEZE</h1></div>
+      </header>
+      <form id="access" class="access" method="post">
+        <h2>Acesso restrito</h2>
+        <p class="access-hint">Digite a senha do catálogo para consultar os arquivos.</p>
+        <label for="password">Senha do catálogo</label>
+        <div class="password-field">
+          <input id="password" type="password" required autocomplete="current-password" autocapitalize="none" spellcheck="false" aria-describedby="login-status" placeholder="Digite sua senha">
+          <button type="button" id="toggle" aria-label="Mostrar senha" title="Mostrar senha">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+              <path id="eye-slash" d="M3 3l18 18" opacity="0"/>
+            </svg>
+          </button>
+        </div>
+        <p class="status" id="login-status" role="status" aria-live="polite"></p>
+        <button type="submit" class="unlock" id="unlock" disabled>
+          <span id="unlock-label">Abrir catálogo</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+        </button>
+        <noscript>Ative o JavaScript para abrir o catálogo protegido.</noscript>
+      </form>
+      <div class="login-footer">Os downloads seguem as permissões do Google Drive.</div>
+    </section>
+  </main>
+  <main id="catalog" class="page-shell" hidden>
     <header class="hero">
       <div class="brand-mark" aria-hidden="true">
         <svg viewBox="0 0 32 32" fill="none">
@@ -27,6 +63,12 @@
         <span id="total-count">—</span>
         <span>arquivos</span>
       </div>
+      <button type="button" id="lock" class="lock" aria-label="Bloquear catálogo" title="Bloquear catálogo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" aria-hidden="true">
+          <rect x="4.5" y="10" width="15" height="11" rx="2.5"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 14v3"/>
+        </svg>
+        <span>Bloquear</span>
+      </button>
     </header>
 
     <section class="content-card" aria-label="Lista de arquivos">
@@ -52,6 +94,7 @@
         <p id="result-summary">Carregando arquivos…</p>
         <p id="updated-at" class="updated-at"></p>
       </div>
+      <p class="refresh-message" id="refresh-message" role="status" hidden></p>
 
       <div class="table-wrap">
         <table>

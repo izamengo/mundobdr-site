@@ -217,3 +217,156 @@ tbody tr:hover { background: #fbfcff; }
   th:nth-child(2) { width: 35%; }
   th.action-heading { width: 11%; }
 }
+
+/* Acesso ao catálogo */
+[hidden] { display: none !important; }
+button:focus-visible, a:focus-visible {
+  outline: 3px solid #7b9ff4;
+  outline-offset: 3px;
+}
+.login {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: 24px 16px;
+  background: radial-gradient(ellipse at 15% 98%, #e4ecfc 0%, transparent 48%);
+}
+.login-card {
+  width: min(100%, 436px);
+  overflow: hidden;
+  border-radius: 22px;
+  border: 1px solid #dde5ef;
+  box-shadow: 0 22px 64px rgba(24, 43, 78, .11), 0 4px 12px rgba(24, 43, 78, .04);
+  background: #fff;
+}
+.login-brand {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 34px;
+  color: #fff;
+  background: radial-gradient(circle at 99% 4%, #324f89, transparent 65%),
+              linear-gradient(118deg, #101b2c 5%, #1d304f);
+}
+.login-brand::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: repeating-radial-gradient(circle at 110% 141%, transparent 0 15px, rgba(169,197,255,.14) 15.4px 16px);
+  mask-image: linear-gradient(to right, transparent 50%, #000);
+  -webkit-mask-image: linear-gradient(to right, transparent 50%, #000);
+}
+.login-brand h1 { font-size: 31px; line-height: 1.05; letter-spacing: -.025em; }
+.login-brand .brand-mark { width: 54px; height: 54px; flex-basis: 54px; }
+.login-brand .brand-mark svg { width: 28px; height: 28px; }
+.access { padding: 30px 34px 28px; }
+.access h2 { margin: 0; font-size: 21px; font-weight: 750; letter-spacing: -.025em; }
+.access-hint { margin: 8px 0 24px; font-size: 14px; line-height: 1.55; color: #57677e; }
+.access label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 650; }
+.password-field {
+  display: flex;
+  align-items: center;
+  border: 1px solid #cbd5e2;
+  border-radius: 11px;
+  color: #283850;
+}
+.password-field:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px #eaf1ff; }
+.password-field input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 0 0 14px;
+  font-size: 16px;
+  outline: 0;
+  border: 0;
+  height: 48px;
+}
+.password-field input::placeholder { font-size: 14px; color: #718098; }
+.password-field input::-ms-reveal { display: none; }
+.password-field button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: #5c6e88;
+  cursor: pointer;
+}
+.password-field button:hover { color: var(--blue); }
+.password-field svg, .unlock svg { width: 20px; height: 20px; }
+.status { margin: 10px 0 0; color: #af2b33; font-size: 13px; line-height: 1.5; }
+.status:empty { display: none; }
+.unlock {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 47px;
+  margin-top: 20px;
+  border-radius: 11px;
+  background: #285ed8;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 680;
+  border: 0;
+  cursor: pointer;
+  box-shadow: 0 4px 10px #225fdb22;
+}
+.unlock:hover { background: #1e4fc0; }
+.unlock:disabled { background: #7389b6; cursor: wait; }
+.login-footer {
+  padding: 17px 20px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #5e6e84;
+  border-top: 1px solid var(--line);
+  background: #f9fbfe;
+}
+.lock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 13px;
+  border: 1px solid #ffffff3b;
+  border-radius: 10px;
+  background: #ffffff12;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.lock:hover { background: #ffffff25; }
+.lock svg { height: 16px; width: 16px; }
+.refresh-message { margin: 0; padding: 0 24px 14px; color: #925208; font-size: 12px; }
+@media (max-width: 760px) {
+  .lock span { display: none; }
+  .lock { min-width: 38px; height: 38px; padding: 0; }
+  .hero { gap: 10px; }
+}
+@media (max-width: 480px) {
+  .login-brand { padding: 28px 24px; }
+  .access { padding: 25px 24px; }
+  .login-brand h1 { font-size: 28px; }
+  .hero { display: grid; grid-template-columns: 1fr auto auto; min-height: 105px; }
+  .hero .brand-mark, .hero .hero-description { display: none; }
+  .hero .eyebrow { letter-spacing: .08em; font-size: 8px; }
+  .hero h1 { font-size: 24px; }
+  .hero-total { padding-left: 9px; }
+  .action-cell { padding: 5px 8px 5px 1px; }
+  th:first-child { width: 48%; }
+  th:nth-child(2) { width: 38%; }
+  th.action-heading { width: 14%; }
+  td:nth-child(2) { padding: 6px 0; }
+  .category-pill { overflow-wrap: anywhere; white-space: normal; font-size: 8px; }
+}

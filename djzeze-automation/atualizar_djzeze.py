@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the three DJZEZE Drive folders and publish a static JSON index.
+"""DJZEZE 2.0.0. Read three Drive folders and publish only an encrypted catalog.
 
 This script only invokes rclone's listing command. It never creates links,
 changes sharing permissions, downloads file contents, or edits Drive files.
@@ -8,6 +8,10 @@ changes sharing permissions, downloads file contents, or edits Drive files.
 from __future__ import annotations
 
 import argparse
+import base64
+import fcntl
+import getpass
+import hashlib
 import json
 import os
 import re
@@ -16,9 +20,23 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
+
+try:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ImportError:
+    raise SystemExit("Falta a biblioteca de criptografia. No Ubuntu, instale python3-cryptography e use /usr/bin/python3.")
+
+# Envelope v2 is shared with app.js. Only the public salt, random nonce and
+# authenticated ciphertext are written to the repository. No password hash.
+AAD = b"mundobdr.com/djzeze/v2"
+ITERATIONS = 1_000_000
+CATALOG = "djzeze/arquivos.json"
 
 
 CATEGORIES = (
@@ -242,98 +260,242 @@ def write_shortcut_report(ignored: list[str]) -> Path:
     return path
 
 
-def write_json(data_path: Path, files: list[dict]) -> bool:
-    payload = {
-        "schemaVersion": 1,
-        "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-        "files": files,
-    }
-    encoded = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    old_content = data_path.read_text(encoding="utf-8") if data_path.exists() else None
-
-    # Keep the JSON stable when the Drive listing has not changed. This avoids
-    # unnecessary GitHub commits and deployments on every scheduled run.
-    if old_content:
-        try:
-            old_data = json.loads(old_content)
-            if old_data.get("files") == files:
-                payload["generatedAt"] = old_data.get("generatedAt")
-                encoded = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-                if encoded == old_content:
-                    return False
-        except (json.JSONDecodeError, AttributeError):
-            pass
-
-    replace_text(data_path, encoded)
-    return old_content != encoded
+def b64(value: bytes) -> str:
+    return base64.b64encode(value).decode("ascii")
 
 
-def publish_json(repo_root: Path, data_path: Path, branch: str, author_name: str, author_email: str) -> None:
+def unb64(value: str, length: int | None = None) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError("Campo inválido no catálogo protegido.")
+    raw = base64.b64decode(value, validate=True)
+    if b64(raw) != value or (length is not None and len(raw) != length):
+        raise ValueError("Formato inválido no catálogo protegido.")
+    return raw
+
+
+def check_catalog(payload: dict) -> dict:
+    if (not isinstance(payload, dict) or payload.get("schemaVersion") != 1
+            or not isinstance(payload.get("files"), list)):
+        raise ValueError("Formato incorreto da lista. A cópia local foi preservada.")
+    for entry in payload["files"]:
+        if (not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
+                or not entry["name"] or entry.get("category") not in dict(CATEGORIES)
+                or not isinstance(entry.get("url"), str)):
+            raise ValueError("A lista contém uma entrada inválida.")
+        link = urlparse(entry["url"])
+        if link.scheme != "https" or link.netloc not in ("drive.google.com", "docs.google.com"):
+            raise ValueError("Encontrei um link que não é do Google Drive ou do Google Docs.")
+    return payload
+
+
+def derive_key(password: str, salt: bytes) -> bytes:
+    secret = unicodedata.normalize("NFC", password).encode("utf-8")
+    return hashlib.pbkdf2_hmac("sha256", secret, salt, ITERATIONS, dklen=32)
+
+
+def encode_catalog(payload: dict, salt: bytes, key: bytes) -> str:
+    raw = json.dumps(check_catalog(payload), ensure_ascii=False, separators=(",", ":")).encode()
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(key).encrypt(nonce, raw, AAD)
+    envelope = {"schemaVersion": 2, "salt": b64(salt), "iv": b64(nonce), "ciphertext": b64(ciphertext)}
+    return json.dumps(envelope, separators=(",", ":")) + "\n"
+
+
+def parse_envelope(text: str) -> dict:
+    obj = json.loads(text)
+    if (not isinstance(obj, dict) or obj.get("schemaVersion") != 2
+            or set(obj) != {"schemaVersion", "salt", "iv", "ciphertext"}
+            or json.dumps(obj, separators=(",", ":")) + "\n" != text):
+        raise ValueError("A lista ainda não está protegida ou seu formato é inválido. Use --definir-senha antes de publicar.")
+    unb64(obj["salt"], 16)
+    unb64(obj["iv"], 12)
+    return obj
+
+
+def decode_catalog(text: str, key: bytes) -> dict:
+    obj = parse_envelope(text)
     try:
-        relative_path = data_path.relative_to(repo_root)
-    except ValueError as exc:
-        raise ValueError("O arquivo JSON precisa ficar dentro do repositório do site") from exc
-    if not (repo_root / ".git").is_dir():
-        raise RuntimeError(f"Não encontrei um repositório Git em {repo_root}")
+        raw = AESGCM(key).decrypt(unb64(obj["iv"], 12), unb64(obj["ciphertext"]), AAD)
+    except InvalidTag as exc:
+        raise ValueError("A senha ou chave não corresponde ao catálogo, ou os dados foram alterados.") from exc
+    return check_catalog(json.loads(raw))
 
-    run_command(["git", "-C", str(repo_root), "add", "--", str(relative_path)])
-    staged = run_command(
-        ["git", "-C", str(repo_root), "diff", "--cached", "--quiet", "--", str(relative_path)],
-        check=False,
-    )
-    if staged.returncode == 1:
-        run_command([
-            "git", "-C", str(repo_root),
-            "-c", f"user.name={author_name}",
-            "-c", f"user.email={author_email}",
-            "commit", "--only", "-m", "Atualiza lista de arquivos DJZEZE", "--", str(relative_path),
-        ])
-    elif staged.returncode != 0:
-        raise RuntimeError(f"git diff retornou código {staged.returncode}")
 
-    # Pull/rebase first so unrelated website edits made on GitHub are retained.
-    run_command(["git", "-C", str(repo_root), "pull", "--rebase", "origin", branch])
-    run_command(["git", "-C", str(repo_root), "push", "origin", f"HEAD:refs/heads/{branch}"])
+def key_path(salt: bytes) -> Path:
+    # Separate keys allow atomic changes of password without invalidating the
+    # current list if the replacement is interrupted.
+    return Path.home() / ".config" / "djzeze" / "chaves" / (salt.hex() + ".key")
+
+
+def store_key(salt: bytes, key: bytes) -> None:
+    path = key_path(salt)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    replace_text(path, b64(key) + "\n")
+
+
+def load_key(salt: bytes) -> bytes:
+    path = key_path(salt)
+    if not path.exists():
+        raise ValueError("Chave local ausente. Use --restaurar-chave e digite a senha atual no terminal.")
+    if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+        raise ValueError("A chave precisa ser um arquivo privado do usuário atual, com permissão 600.")
+    return unb64(path.read_text(encoding="ascii").strip(), 32)
+
+
+def ask_password(prompt: str) -> str:
+    if not sys.stdin.isatty():
+        raise ValueError("Use um terminal interativo para digitar a senha em sigilo.")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return unicodedata.normalize("NFC", getpass.getpass(prompt))
+        except getpass.GetPassWarning as exc:
+            raise ValueError("O terminal não permite ocultar a senha. Abra uma sessão SSH interativa.") from exc
+
+
+def configure_password(path: Path, restore: bool = False) -> None:
+    raw = path.read_text(encoding="utf-8")
+    obj = json.loads(raw)
+    if isinstance(obj, dict) and obj.get("schemaVersion") == 1 and not restore:
+        payload = check_catalog(obj)
+    else:
+        salt = unb64(parse_envelope(raw)["salt"], 16)
+        key = derive_key(ask_password("Senha atual do catálogo: "), salt)
+        payload = decode_catalog(raw, key)
+        if restore:
+            store_key(salt, key)
+            print("Chave local restaurada. Nenhum dado foi enviado.")
+            return
+    print(f"Lista local validada com {len(payload['files'])} arquivo(s).")
+    print("Escolha uma senha longa, exclusiva para o catálogo. Guarde-a em seu gerenciador de senhas.")
+    password = ask_password("Nova senha do catálogo (pelo menos 16 caracteres): ")
+    if len(password.strip()) < 16:
+        raise ValueError("Escolha uma senha com pelo menos 16 caracteres.")
+    if password != ask_password("Repita a nova senha: "):
+        raise ValueError("As senhas não coincidem. A lista atual foi preservada.")
+    salt = os.urandom(16)
+    key = derive_key(password, salt)
+    protected = encode_catalog(payload, salt, key)
+    if decode_catalog(protected, key) != payload:
+        raise ValueError("Falha na verificação da cópia protegida.")
+    store_key(salt, key)
+    if load_key(salt) != key:
+        raise ValueError("Não foi possível confirmar a gravação da chave local.")
+    replace_text(path, protected)
+    print(f"Catálogo protegido com {len(payload['files'])} arquivo(s). Nada foi enviado ao GitHub.")
+
+
+def load_protected(text: str) -> tuple[dict, bytes, bytes]:
+    salt = unb64(parse_envelope(text)["salt"], 16)
+    key = load_key(salt)
+    return decode_catalog(text, key), salt, key
+
+
+def publish(repo: Path, config: dict[str, str], expected: str) -> None:
+    """Publish only the checked envelope, never arbitrary local changes or history."""
+    def git(*cmd: str) -> str:
+        return run_command(["git", "-C", str(repo), *cmd]).stdout.rstrip("\n")
+
+    payload, salt, key = load_protected(expected)
+    if not payload["files"]:
+        raise ValueError("A lista está vazia. Confira as três pastas antes de publicar.")
+    branch = config["GITHUB_BRANCH"]
+    if not (repo / ".git").is_dir() or git("branch", "--show-current") != branch:
+        raise ValueError("Verifique a cópia local do site e a branch configurada.")
+    if git("diff", "--cached", "--name-only"):
+        raise ValueError("Existem mudanças preparadas manualmente no Git. Nenhum envio foi feito.")
+    git("fetch", "--no-tags", "origin", "refs/heads/" + branch)
+    remote = git("rev-parse", "FETCH_HEAD")
+    head = git("rev-parse", "HEAD")
+    if remote != head:
+        if git("merge-base", remote, head) == head:
+            git("merge", "--ff-only", remote)
+        else:
+            # Allow a retry only for a single encrypted catalog commit created
+            # over this exact remote revision. Never push a chain of local commits.
+            if (git("show", "-s", "--format=%P", head) != remote
+                    or git("diff", "--name-only", remote, head) != CATALOG):
+                raise ValueError("O histórico local divergiu do GitHub. Nenhum envio foi feito.")
+            previous = git("show", f"{head}:{CATALOG}") + "\n"
+            if unb64(parse_envelope(previous)["salt"], 16) != salt:
+                raise ValueError("Há um envio pendente com outra senha. Confira o histórico antes de publicar.")
+            decode_catalog(previous, key)
+    if (repo / CATALOG).read_text(encoding="utf-8") != expected:
+        raise ValueError("A lista mudou durante a atualização. Nenhum envio foi feito.")
+    if git("diff", "--name-only", "--", CATALOG):
+        git("-c", "user.name=" + config["GIT_AUTHOR_NAME"], "-c", "user.email=" + config["GIT_AUTHOR_EMAIL"],
+            "commit", "--only", "-m", "Atualiza o catálogo protegido DJZEZE", "--", CATALOG)
+    head = git("rev-parse", "HEAD")
+    if head == remote:
+        print("O catálogo protegido já está atualizado no GitHub.")
+        return
+    # Authenticate the exact staged content before sending any objects.
+    if git("show", f"{head}:{CATALOG}") + "\n" != expected:
+        raise ValueError("O conteúdo do commit não corresponde ao catálogo protegido. Envio cancelado.")
+    if git("diff", "--name-only", remote, head) != CATALOG:
+        raise ValueError("Há arquivos adicionais no envio. Confira o repositório.")
+    git("push", "origin", f"{head}:refs/heads/{branch}")
+    print("Catálogo protegido enviado ao GitHub.")
+
+
+def execute(args: argparse.Namespace, repo: Path) -> None:
+    data_path = repo / CATALOG
+    if data_path.is_symlink():
+        raise ValueError("O caminho da lista precisa apontar diretamente para o arquivo.")
+    if args.definir_senha or args.restaurar_chave:
+        configure_password(data_path, args.restaurar_chave)
+        return
+    config = get_config()
+    text = data_path.read_text(encoding="utf-8")
+    payload, salt, key = load_protected(text)
+    if not args.publicar_atual:
+        files, ignored = collect_files(config)
+        report = write_shortcut_report(ignored)
+        print(f"Avisos de atalho quebrado: {len(ignored)} | Relatório local: {report}")
+        if not files and payload["files"]:
+            raise ValueError("Leitura vazia. O catálogo anterior foi preservado.")
+        if files != payload["files"]:
+            payload = {"schemaVersion": 1, "files": files,
+                       "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
+            text = encode_catalog(payload, salt, key)
+            if decode_catalog(text, key) != payload:
+                raise ValueError("Falha na validação do catálogo.")
+            replace_text(data_path, text)
+    print(f"Total: {len(payload['files'])} arquivo(s) no catálogo protegido.")
+    if args.publicar or args.publicar_atual:
+        publish(repo, config, text)
+    else:
+        print("Cópia local protegida. Nenhum envio ao GitHub.")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Atualiza a lista estática de arquivos DJZEZE")
-    parser.add_argument(
-        "--no-push",
-        action="store_true",
-        help="Gera djzeze/arquivos.json sem criar commit nem enviar ao GitHub",
-    )
+    parser = argparse.ArgumentParser(description="DJZEZE 2.0.0 | Catálogo protegido do Google Drive")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--definir-senha", action="store_true",
+                       help="Protege a lista local ou troca a senha, sem nova leitura nem envio")
+    group.add_argument("--restaurar-chave", action="store_true",
+                       help="Recria a chave local usando a senha do catálogo já protegido")
+    group.add_argument("--no-push", action="store_true", help="Atualiza somente a cópia local protegida (padrão)")
+    group.add_argument("--publicar-atual", action="store_true", help="Publica a lista protegida já testada, sem consultar o Drive")
+    group.add_argument("--publicar", action="store_true", help="Atualiza pelo Drive e publica somente o catálogo protegido")
     args = parser.parse_args()
-
     try:
-        config = get_config()
-        repo_root = Path(__file__).resolve().parents[1]
-        data_path = repo_root / "djzeze" / "arquivos.json"
-        files, ignored = collect_files(config)
-        report_path = write_shortcut_report(ignored)
-        changed = write_json(data_path, files)
-        print(f"Total: {len(files)} arquivo(s)")
-        print(f"Avisos de atalho quebrado: {len(ignored)} | Relatório local: {report_path}")
-        print(f"Dados: {data_path}")
-        if args.no_push:
-            print("Modo sem envio ao GitHub. Nenhuma permissão do Drive foi alterada.")
-            return 0
-        publish_json(
-            repo_root,
-            data_path,
-            config["GITHUB_BRANCH"],
-            config["GIT_AUTHOR_NAME"],
-            config["GIT_AUTHOR_EMAIL"],
-        )
-        if changed:
-            print("Lista atualizada e enviada ao GitHub.")
-        else:
-            print("A lista não mudou. Nenhum commit novo foi criado.")
-        print("Apenas listagem do Drive foi executada. Nenhuma permissão foi alterada.")
+        lock = Path.home() / ".local" / "state" / "djzeze" / "atualizacao.lock"
+        lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with lock.open("a") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Uma atualização já está em andamento.")
+                return 0
+            execute(args, Path(__file__).resolve().parents[1])
         return 0
-    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+    except (OSError, ValueError, RuntimeError, KeyError, EOFError) as exc:
         print(f"ERRO: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("Operação interrompida.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":
