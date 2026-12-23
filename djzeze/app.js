@@ -120,7 +120,7 @@
       emptyTitle.textContent = hasFiles ? 'Nenhum arquivo encontrado' : 'A lista ainda está vazia';
       emptyMessage.textContent = hasFiles
         ? 'Tente outro termo ou escolha uma pasta diferente.'
-        : 'Os arquivos aparecerão aqui depois que a rotina de atualização for instalada.';
+        : 'A lista será atualizada automaticamente quando houver arquivos em alguma das pastas.';
     }
   }
 
@@ -165,6 +165,8 @@
   let session = null;
   let generation = 0;
   let lastCheck = 0;
+  const interval = 30000;
+  let pollTimer = null;
   let refreshing = false;
 
   function showPassword(show) {
@@ -184,6 +186,7 @@
 
   function lock(message = '') {
     generation++;
+    clearTimeout(pollTimer);
     session = null;
     catalog.hidden = true;
     login.hidden = false;
@@ -207,13 +210,16 @@
     return arr;
   }
 
-  async function fetchEnvelope() {
+  async function fetchEnvelope(etag = null) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
     try {
+      // A matching ETag lets the server respond with 304 and no catalog body.
+      const headers = etag ? { 'If-None-Match': etag } : {};
       const response = await fetch(`./arquivos.json?v=${Date.now()}`, {
-        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal
+        headers, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal
       });
+      if (response.status === 304 && etag) return null;
       if (!response.ok) throw new Error('unavailable');
       const env = await response.json();
       if (env?.schemaVersion !== 2 || !env.salt || !env.iv || !env.ciphertext ||
@@ -221,7 +227,7 @@
           typeof env.ciphertext !== 'string') {
         throw new Error('not-ready');
       }
-      return env;
+      return { ...env, etag: response.headers.get('ETag') };
     } finally {
       clearTimeout(timer);
     }
@@ -262,6 +268,7 @@
     login.hidden = true;
     catalog.hidden = false;
     lastCheck = Date.now();
+    schedule();
     refreshMessage.hidden = true;
   }
 
@@ -290,7 +297,7 @@
       const key = await deriveKey(value, env.salt);
       const data = await decrypt(env, key);
       if (request !== generation) return;
-      session = { key, salt: env.salt, iv: env.iv };
+      session = { key, salt: env.salt, iv: env.iv, etag: env.etag };
       showFiles(data, true);
     } catch (error) {
       if (request !== generation) return;
@@ -307,14 +314,25 @@
   });
 
   // Check for updates only in an unlocked, visible tab. Never persist a secret.
+  function schedule() {
+    clearTimeout(pollTimer);
+    if (!session || document.hidden || refreshing) return;
+    const elapsed = Math.max(0, Date.now() - lastCheck);
+    pollTimer = setTimeout(refresh, Math.max(0, interval - elapsed));
+  }
+
   async function refresh() {
-    if (!session || document.hidden || refreshing || Date.now() - lastCheck < 300000) return;
+    if (!session || document.hidden || refreshing) return;
     const current = session;
     refreshing = true;
     lastCheck = Date.now();
     try {
-      const env = await fetchEnvelope();
+      const env = await fetchEnvelope(current.etag);
       if (session !== current) return;
+      if (!env) {
+        refreshMessage.hidden = true;
+        return;
+      }
       if (env.salt !== current.salt) {
         lock('O acesso ao catálogo mudou. Digite a senha atual.');
         return;
@@ -325,6 +343,7 @@
         current.iv = env.iv;
         showFiles(data, false);
       }
+      current.etag = env.etag;
       refreshMessage.hidden = true;
     } catch {
       if (current === session) {
@@ -333,10 +352,11 @@
       }
     } finally {
       refreshing = false;
+      if (session === current) lastCheck = Date.now();
+      schedule();
     }
   }
   setBusy(false);
   if (!ready) status.textContent = 'Abra a página por HTTPS em um navegador atualizado.';
-  setInterval(refresh, 60000);
-  document.addEventListener('visibilitychange', refresh);
+  document.addEventListener('visibilitychange', schedule);
 })();
